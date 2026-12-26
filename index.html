@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>เช็คสัญญาณมือถือ - TPK</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--tx:#f1f5f9;--mu:#94a3b8;--ac:#38bdf8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 -apple-system,"Noto Sans Thai",sans-serif;padding:16px 16px calc(24px + env(safe-area-inset-bottom))}
+main{max-width:520px;margin:auto}h1{font-size:22px;margin:4px 0 12px}h2{font-size:17px;margin:0 0 8px}
+section{background:var(--card);border-radius:16px;padding:16px;margin-bottom:12px}
+button,input,select{font:inherit;font-size:16px;border-radius:10px;border:0;padding:12px;width:100%}
+button{background:var(--ac);color:#06283d;font-weight:700;margin-top:8px}button:disabled{opacity:.5}
+input,select{background:#0f172a;color:var(--tx);border:1px solid #334155;margin-top:6px}
+.mu{color:var(--mu);font-size:13px}.big{font-size:44px;font-weight:800;line-height:1.1}
+.bars{display:flex;gap:6px;align-items:flex-end;height:52px;margin:8px 0}
+.bars i{width:18px;background:#334155;border-radius:4px}
+.bars i:nth-child(1){height:25%}.bars i:nth-child(2){height:50%}.bars i:nth-child(3){height:75%}.bars i:nth-child(4){height:100%}
+#map{height:260px;border-radius:12px;margin-top:8px;display:none}
+li{margin-bottom:6px}ul,ol{padding-left:20px;margin:8px 0}
+a{color:var(--ac)}
+</style>
+</head>
+<body>
+<main>
+<h1>📶 เช็คสัญญาณมือถือ</h1>
+
+<section>
+<h2>① ความแรงสัญญาณ</h2>
+<div class="mu">iPhone ไม่ให้เว็บอ่านค่าเอง ต้องดูจากหน้าลับของเครื่อง แล้วกรอกที่นี่</div>
+<ol>
+<li>กดคัดลอกรหัส</li>
+<li>เปิดแอปโทรศัพท์ → วางหรือกดรหัส → โทรออก</li>
+<li>หาค่า <b>RSRP</b> และ <b>Band</b> (ชื่อเมนูต่างกันตามรุ่น iOS)</li>
+</ol>
+<button id="copy">คัดลอก *3001#12345#*</button>
+<input id="rsrp" inputmode="numeric" placeholder="RSRP เช่น 95 (ไม่ต้องใส่ลบ)">
+<select id="band"><option value="">เลือก Band (ถ้ารู้)</option></select>
+<div class="bars" id="bars"><i></i><i></i><i></i><i></i></div>
+<div class="big" id="dbm">-- dBm</div>
+<div id="verdict" class="mu">ยังไม่ได้กรอกค่า</div>
+<div id="freq" class="mu"></div>
+<input id="place" placeholder="ชื่อจุด/ค่าย เช่น ห้องนอน AIS">
+<button id="save">บันทึกจุดนี้</button>
+<ul id="log"></ul>
+</section>
+
+<section>
+<h2>② ความเร็วเน็ต</h2>
+<div class="mu">ใช้เน็ตไม่เกินประมาณ 25 MB ต่อครั้ง ปิด Wi-Fi ก่อนถ้าจะวัดเน็ตมือถือ</div>
+<button id="speed">เริ่มวัด</button>
+<div class="big" id="mbps">-- Mbps</div>
+<div id="ping" class="mu"></div>
+</section>
+
+<section>
+<h2>③ เสาใกล้ตัว</h2>
+<div class="mu">ข้อมูลจาก OpenStreetMap (คนช่วยกันปัก) จึง<b>ไม่ครบทุกเสา</b> และบางเสาไม่บอกค่าย การค้นหาจะส่งพิกัดของคุณไปที่บริการนี้</div>
+<button id="find">หาเสารอบตัว 5 กม.</button>
+<div id="tstat" class="mu"></div>
+<div id="map"></div>
+<ul id="towers"></ul>
+</section>
+
+<div class="mu">ผู้ทำ TPK · LINE <a href="https://line.me/R/ti/p/%40293deeqk">@293deeqk</a></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const BANDS={"B1":"2100 MHz (4G)","B3":"1800 MHz (4G)","B5":"850 MHz (4G)","B8":"900 MHz (4G)","B28":"700 MHz (4G)","B40":"2300 MHz (4G)","B41":"2600 MHz (4G)","n1":"2100 MHz (5G)","n28":"700 MHz (5G)","n41":"2600 MHz (5G)","n258":"26 GHz (5G)"};
+for(const b in BANDS)$('band').add(new Option(b+" · "+BANDS[b],b));
+
+function grade(v){
+ if(v>=-80)return[4,"ดีมาก","#22c55e"];
+ if(v>=-90)return[3,"ดี","#84cc16"];
+ if(v>=-100)return[2,"พอใช้","#eab308"];
+ if(v>=-110)return[1,"อ่อน","#f97316"];
+ return[0,"อ่อนมาก แทบใช้ไม่ได้","#ef4444"];
+}
+function value(){
+ const n=Math.abs(parseFloat($('rsrp').value.replace('−','-')));
+ return n>=30&&n<=160?-n:null;
+}
+function show(){
+ const v=value(),bars=[...$('bars').children];
+ const g=v===null?null:grade(v);
+ bars.forEach((e,i)=>e.style.background=g&&i<g[0]?g[2]:'');
+ $('dbm').textContent=v===null?'-- dBm':v+' dBm';
+ $('verdict').textContent=g?g[1]:($('rsrp').value?'ค่า RSRP ควรอยู่ระหว่าง 30–160':'ยังไม่ได้กรอกค่า');
+ $('freq').textContent=$('band').value?'คลื่น '+BANDS[$('band').value]:'';
+}
+$('rsrp').oninput=show;$('band').onchange=show;
+
+$('copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText('*3001#12345#*');$('copy').textContent='คัดลอกแล้ว ✓';}
+ catch(e){$('copy').textContent='คัดลอกไม่ได้ กดรหัส *3001#12345#* เอง';}
+};
+
+let log=[];try{log=JSON.parse(localStorage.getItem('tpk-signal')||'[]')}catch(e){}
+function drawLog(){
+ $('log').textContent='';
+ [...log].sort((a,b)=>b.v-a.v).forEach(r=>{
+  const li=document.createElement('li');
+  li.textContent=`${r.v} dBm (${grade(r.v)[1]}) · ${r.p}${r.b?' · '+r.b:''}`;
+  $('log').append(li);
+ });
+}
+$('save').onclick=()=>{
+ const v=value();if(v===null){$('verdict').textContent='กรอก RSRP ก่อนบันทึก';return}
+ log.push({v,b:$('band').value,p:$('place').value.trim()||'จุดที่ '+(log.length+1)});
+ try{localStorage.setItem('tpk-signal',JSON.stringify(log))}catch(e){}
+ drawLog();
+};
+drawLog();
+
+$('speed').onclick=async()=>{
+ const btn=$('speed');btn.disabled=true;$('mbps').textContent='…';$('ping').textContent='';
+ const base='https://speed.cloudflare.com/__down?bytes=';
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),10000);
+ let got=0,start=0;
+ try{
+  const times=[];
+  for(let i=0;i<4;i++){const t=performance.now();const r=await fetch(base+'0&r='+Math.random(),{cache:'no-store',signal:ctl.signal});if(!r.ok)throw 0;await r.arrayBuffer();times.push(performance.now()-t)}
+  $('ping').textContent='หน่วงประมาณ '+Math.round(Math.min(...times))+' ms';
+  start=performance.now();
+  for(let i=0;i<5;i++){
+   const r=await fetch(base+'5000000&r='+Math.random(),{cache:'no-store',signal:ctl.signal});if(!r.ok)throw 0;
+   const rd=r.body.getReader();
+   for(;;){const{done,value:c}=await rd.read();if(done)break;got+=c.length;
+    $('mbps').textContent=(got*8/((performance.now()-start)/1000)/1e6).toFixed(1)+' Mbps';}
+   if(performance.now()-start>6000)break;
+  }
+ }catch(e){}
+ clearTimeout(timer);
+ if(got)$('mbps').textContent=(got*8/((performance.now()-start)/1000)/1e6).toFixed(1)+' Mbps';
+ else $('mbps').textContent='วัดไม่สำเร็จ';
+ btn.disabled=false;
+};
+
+let map,layer;
+function dist(a,b,c,d){const r=Math.PI/180,x=Math.sin((c-a)*r/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin((d-b)*r/2)**2;return 12742*Math.asin(Math.sqrt(x))}
+function dir(a,b,c,d){const r=Math.PI/180,y=Math.sin((d-b)*r)*Math.cos(c*r),x=Math.cos(a*r)*Math.sin(c*r)-Math.sin(a*r)*Math.cos(c*r)*Math.cos((d-b)*r);
+ const deg=(Math.atan2(y,x)/r+360)%360;return['เหนือ','ตะวันออกเฉียงเหนือ','ตะวันออก','ตะวันออกเฉียงใต้','ใต้','ตะวันตกเฉียงใต้','ตะวันตก','ตะวันตกเฉียงเหนือ'][Math.round(deg/45)%8]+' '+Math.round(deg)+'°'}
+$('find').onclick=()=>{
+ const btn=$('find');
+ if(!navigator.geolocation){$('tstat').textContent='เครื่องนี้หาตำแหน่งไม่ได้';return}
+ btn.disabled=true;$('tstat').textContent='กำลังหาตำแหน่ง…';$('towers').textContent='';
+ navigator.geolocation.getCurrentPosition(async p=>{
+  const la=p.coords.latitude,lo=p.coords.longitude,a=`(around:5000,${la},${lo})`;
+  const q=`[out:json][timeout:25];(nwr["communication:mobile_phone"="yes"]${a};nwr["tower:type"="communication"]${a};);out center 80;`;
+  $('tstat').textContent='กำลังค้นหาเสา…';
+  try{
+   const r=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
+   if(!r.ok)throw 0;
+   const list=(await r.json()).elements.map(e=>{const y=e.lat??e.center?.lat,x=e.lon??e.center?.lon;return{y,x,t:e.tags||{},d:dist(la,lo,y,x)}}).filter(e=>e.y!=null).sort((a,b)=>a.d-b.d);
+   $('tstat').textContent=list.length?`พบ ${list.length} เสา (แสดง 10 เสาใกล้สุด)`:'ไม่พบเสาในข้อมูลแผนที่ (ไม่ได้แปลว่าไม่มีเสา)';
+   if(window.L){
+    $('map').style.display='block';
+    if(!map){map=L.map('map');L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);layer=L.layerGroup().addTo(map)}
+    map.invalidateSize();map.setView([la,lo],13);layer.clearLayers();
+    L.circleMarker([la,lo],{radius:8,color:'#ef4444',fillOpacity:1}).addTo(layer).bindPopup('คุณอยู่นี่');
+    list.forEach(e=>L.circleMarker([e.y,e.x],{radius:6}).addTo(layer));
+   }
+   list.slice(0,10).forEach(e=>{
+    const li=document.createElement('li');
+    li.textContent=`${e.t.operator||'ไม่ระบุค่าย'} · ${e.d.toFixed(2)} กม. · ทิศ${dir(la,lo,e.y,e.x)} `;
+    const n=document.createElement('a');n.href=`https://www.google.com/maps?q=${e.y},${e.x}`;n.target='_blank';n.rel='noopener';n.textContent='เปิดแผนที่';
+    li.append(n);$('towers').append(li);
+   });
+  }catch(e){$('tstat').textContent='ค้นหาเสาไม่สำเร็จ ลองใหม่อีกครั้ง'}
+  btn.disabled=false;
+ },()=>{$('tstat').textContent='ไม่ได้รับตำแหน่ง ตรวจสิทธิ์ตำแหน่งของ Safari';btn.disabled=false},{enableHighAccuracy:true,timeout:15000});
+};
+</script>
+</body>
+</html>
